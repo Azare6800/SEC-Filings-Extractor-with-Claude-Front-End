@@ -9,7 +9,7 @@ Then, the program calculates the Enterprise Value (EV) by pulling the respective
 
 Additionally, I have added a Claude API, which helps users by acting as a translater between plain english and the python code:
 
-1. The User asks "Give me a financial summary of Apple".
+1. The User asks Claude: "Give me a financial summary of Apple".
 2. Claude replies "run get_financial_summary with ticker AAPL".
 3. The code runs that function and pulls the SEC data
 4. The code sends the result back to Claude, which writes the summary.
