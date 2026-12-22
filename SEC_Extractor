@@ -1,0 +1,119 @@
+import os
+from dotenv import load_dotenv
+import requests
+import yfinance as yf
+
+
+load_dotenv(".env")
+headers = {"User-Agent": os.getenv("example_email")}
+print(headers)
+
+# headers = {"User-Agent": "YOUR_NAME@example.com"}
+# print(headers)
+
+ALTERNATE_TAGS = {
+    "net_income": ["NetIncomeLoss", "NetIncome", "NetIncomeAttributableToParent"],
+    "income_tax": ["IncomeTaxExpenseBenefit", "IncomeTaxExpense", "TaxesOnIncome"],
+    "interest_expense": ["InterestExpenseNonoperating", "InterestExpense",
+                         "InterestCosts", "InterestExpenseNet"],
+    "depreciation_amortization": ["DepreciationDepletionAndAmortization",
+                                  "DepreciationAndAmortization",
+                                  "DepreciationAmortizationAndAccretionNet"],
+}
+
+def get_cik(ticker):
+    url = "https://www.sec.gov/files/company_tickers.json"
+    r = requests.get(url, headers=headers, timeout=30)
+    r.raise_for_status()
+    for entry in r.json().values():
+        if entry["ticker"].upper() == ticker.upper():
+            return str(entry["cik_str"]).zfill(10)
+    raise ValueError(f"Ticker {ticker} was not found in the SEC list.")
+
+#print(get_cik("NVDA"))
+
+def download_companyfacts(cik):
+    url = f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json"
+    r = requests.get(url, headers=headers, timeout=30)
+    r.raise_for_status()
+    return r.json()
+
+#print(download_companyfacts(get_cik("NVDA")))
+
+def find_latest_10k_period(companyfacts):
+    candidates = []
+    for tags in companyfacts.get("facts", {}).values():
+        for unit_facts in tags.get("NetIncomeLoss", {}).get("units", {}).values():
+            for f in unit_facts:
+                if f.get("form") == "10-K" and f.get("fp") == "FY" and "val" in f and "end" in f:
+                    candidates.append(f)
+    if not candidates:
+        raise ValueError("Could not find an annual 10-K NetIncomeLoss fact.")
+    latest = max(candidates, key=lambda f: (f.get("filed", ""), f.get("end", "")))
+    return {k: latest.get(k) for k in ("form", "fy", "fp", "end", "filed", "accn")}
+
+# print(find_latest_10k_period(download_companyfacts(get_cik("NVDA"))))
+
+def get_value(companyfacts, tag_list, period):
+    """Return the value of the first tag that matches the filing period."""
+    for tag in tag_list:
+        matches = []
+        for tags in companyfacts.get("facts", {}).values():
+            for facts_list in tags.get(tag, {}).get("units", {}).values():
+                matches += [
+                    f for f in facts_list
+                    if all(f.get(k) == period[k] for k in ("form", "fp", "fy", "end"))
+                    and "val" in f
+                ]
+        if matches:
+            return float(max(matches, key=lambda f: f.get("filed", ""))["val"])
+    return None
+
+#print(get_value(download_companyfacts(get_cik("NVDA")), ALTERNATE_TAGS["net_income"], find_latest_10k_period(download_companyfacts(get_cik("NVDA")))))
+
+def millions(x):
+    return None if x is None else round(x / 1_000_000, 2)
+
+
+def get_financial_summary(ticker):
+    ticker = ticker.upper()
+    facts = download_companyfacts(get_cik(ticker))
+    period = find_latest_10k_period(facts)
+    values = {name: get_value(facts, tags, period)
+              for name, tags in ALTERNATE_TAGS.items()}
+
+    notes = []
+    if values["interest_expense"] is None:
+        values["interest_expense"] = 0.0
+        notes.append("Interest expense was not found, so it was assumed to be 0.")
+
+    missing = [name for name, v in values.items() if v is None]
+    ebitda = None if missing else sum(values.values())
+    if missing:
+        notes.append("EBITDA not calculated. Missing: " + ", ".join(missing))
+
+    info = yf.Ticker(ticker).info
+    market_cap = info.get("marketCap")
+    debt = info.get("totalDebt")
+    cash = info.get("totalCash")
+
+    ev = None
+    if None not in (market_cap, debt, cash):
+        ev = market_cap + debt - cash
+
+    return {
+        "ticker": ticker,
+        "period": period,
+        "units": "USD millions, except the ratio",
+        **{name: millions(v) for name, v in values.items()},
+        "ebitda": millions(ebitda),
+        "market_cap": millions(market_cap),
+        "total_debt": millions(debt),
+        "cash": millions(cash),
+        "enterprise_value": millions(ev),
+        "ev_to_ebitda": round(ev / ebitda, 2) if ev and ebitda else None,
+        "notes": notes + ["EV uses current market data; EBITDA is from the latest 10-K."],
+    }
+
+if __name__ == "__main__":
+    print(get_financial_summary("NVDA"))
