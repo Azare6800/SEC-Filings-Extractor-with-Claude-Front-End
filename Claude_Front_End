@@ -5,6 +5,8 @@ import anthropic
 from SEC_Extractor import get_financial_summary
 load_dotenv(".env")
 
+#initial upload, Testing and fixes in progress
+
 #print(dotenv_values('.env'))
 #test to see all entries in the .env file
 # os.getenv('api_key')
